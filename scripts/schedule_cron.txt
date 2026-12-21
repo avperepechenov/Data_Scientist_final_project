@@ -1,0 +1,26 @@
+# Примеры регулярного запуска пайплайна по расписанию
+
+# ------------------------------------------------------------------
+# 1. Linux / macOS (cron)
+# Откройте crontab:  crontab -e
+# Добавьте строку (каждый день в 08:00 утра):
+# ------------------------------------------------------------------
+0 8 * * * cd /path/to/Data_Scientist_final_project && /usr/bin/python3 -m scripts.run_pipeline >> logs/cron.log 2>&1
+
+# Запуск каждый понедельник в 09:00:
+0 9 * * 1 cd /path/to/Data_Scientist_final_project && /usr/bin/python3 -m scripts.run_pipeline >> logs/cron.log 2>&1
+
+# ------------------------------------------------------------------
+# 2. Windows (Task Scheduler / Планировщик заданий)
+# Выполните в PowerShell (один раз):
+# ------------------------------------------------------------------
+schtasks /Create /TN "OlistDataPipeline" /SC DAILY /ST 08:00 /TR "cmd /c cd /d \"C:\Users\apere\OneDrive\Документы\Python Practice\Data_Scientist_final_project\" && \"C:\Users\apere\AppData\Local\Programs\Python\Python314\python.exe\" -m scripts.run_pipeline"
+
+# Проверить статус задачи:
+schtasks /Query /TN "OlistDataPipeline"
+
+# Запустить задачу вручную прямо сейчас:
+schtasks /Run /TN "OlistDataPipeline"
+
+# Удалить задачу:
+schtasks /Delete /TN "OlistDataPipeline" /F

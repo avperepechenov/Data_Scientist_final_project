@@ -1,0 +1,37 @@
+# Виртуальные окружения
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Секреты и локальные настройки
+.env
+*.pem
+*.key
+
+# Сырые и обработанные данные (не храним большие CSV в Git)
+data/raw/*.csv
+data/raw/*.xlsx
+data/processed/*.csv
+data/processed/*.parquet
+*.db
+*.sqlite
+*.sqlite3
+
+# Сгенерированные артефакты
+logs/*.log
+reports/*.pdf
+reports/*.xlsx
+reports/*.html
+reports/*.png
+models/*.joblib
+models/*.pkl
+
+# IDE и ОС
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
