@@ -14,6 +14,7 @@ __pycache__/
 
 # Сырые и обработанные данные (не храним большие CSV в Git)
 data/raw/*.csv
+!data/raw/sample/
 data/raw/*.xlsx
 data/processed/*.csv
 data/processed/*.parquet
