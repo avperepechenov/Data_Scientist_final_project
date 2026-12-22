@@ -52,6 +52,21 @@ from src.validator import validate_dataframe
 
 logger = get_logger("pipeline")
 
+# Ожидаемые типы ключевых колонок витрины для проверки типов в валидаторе.
+# Здесь только колонки с одинаковым типом на SQLite и PostgreSQL: даты в SQLite
+# приходят строкой (object), а в PostgreSQL уже datetime64, а счётчики бывают
+# int64 или float64 в зависимости от пропусков после LEFT JOIN, поэтому их не
+# проверяем, чтобы не получать ложных срабатываний.
+EXPECTED_DTYPES: dict[str, str] = {
+    "order_id": "object",
+    "customer_state": "object",
+    "main_category": "object",
+    "items_price_total": "float",
+    "freight_total": "float",
+    "avg_product_weight_g": "float",
+    "total_payment_value": "float",
+}
+
 
 def run_full_pipeline(
     reseed_db: bool = False,
@@ -94,7 +109,11 @@ def run_full_pipeline(
             logger.warning("[STEP 1] Не удалось получить курсы из REST API: %s", exc)
 
     # Этап 1б. Валидация
-    validate_dataframe(raw_df, dataset_name="olist_joined_raw")
+    validate_dataframe(
+        raw_df,
+        dataset_name="olist_joined_raw",
+        expected_dtypes=EXPECTED_DTYPES,
+    )
 
     # Этап 2. Очистка и подготовка данных
     cleaned_df, clean_summary = clean_olist_pipeline(raw_df, save_output=True)
