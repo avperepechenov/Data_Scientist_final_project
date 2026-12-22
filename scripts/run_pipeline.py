@@ -36,6 +36,7 @@ from src.loader import (
     load_excel,
     load_from_api,
     load_sql_from_file,
+    olist_tables_ready,
     seed_database_from_olist,
 )
 from src.logger import get_logger
@@ -88,9 +89,11 @@ def run_full_pipeline(
     logger.info("========== СТАРТ АВТОМАТИЧЕСКОГО ПАЙПЛАЙНА OLIST ==========")
 
     # Этап 1. Загрузка данных (SQL + опционально Excel + REST API)
-    if reseed_db or not (PATHS.root / "data" / "olist.db").exists():
+    if reseed_db or not olist_tables_ready():
         logger.info("[STEP 1] Импорт исходных CSV Olist в базу данных...")
         seed_database_from_olist()
+    else:
+        logger.info("[STEP 1] Таблицы Olist уже залиты в БД, импорт CSV пропущен")
 
     raw_df = load_sql_from_file(PATHS.sql_dir / "queries.sql")
 

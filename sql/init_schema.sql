@@ -64,6 +64,28 @@ CREATE TABLE IF NOT EXISTS order_payments (
     PRIMARY KEY (order_id, payment_sequential)
 );
 
+-- Отзывы покупателей. Ограничений намеренно нет: таблица справочная, и одна
+-- строка с пустым order_id не должна валить заливку всего датасета.
+CREATE TABLE IF NOT EXISTS reviews (
+    review_id VARCHAR(64),
+    order_id VARCHAR(64),
+    review_score INTEGER,
+    review_comment_title TEXT,
+    review_comment_message TEXT,
+    review_creation_date TIMESTAMP,
+    review_answer_timestamp TIMESTAMP
+);
+
+-- Геолокация по почтовым индексам. Пайплайн ее не заливает (нет в OLIST_FILES),
+-- таблица описана для полноты датасета.
+CREATE TABLE IF NOT EXISTS geolocation (
+    geolocation_zip_code_prefix INTEGER,
+    geolocation_lat DOUBLE PRECISION,
+    geolocation_lng DOUBLE PRECISION,
+    geolocation_city VARCHAR(120),
+    geolocation_state CHAR(2)
+);
+
 -- Результаты запусков пайплайна: пишет src/db_exporter.save_analysis_run.
 -- Набор колонок должен совпадать с тем, что пишет код, иначе INSERT падает
 -- с ошибкой "column ... does not exist".

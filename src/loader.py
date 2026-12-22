@@ -7,13 +7,31 @@ from typing import Any
 
 import pandas as pd
 import requests
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 
 from src.config import API_CONFIG, DB_CONFIG, OLIST_FILES, PATHS
 from src.logger import get_logger
 
 logger = get_logger(__name__)
+
+# Порядок удаления таблиц Olist: от дочерних к родительским. Если схему
+# применили из sql/init_schema.sql, DROP родительской таблицы падает на
+# внешних ключах дочерних, а в этом порядке удаление проходит.
+OLIST_DROP_ORDER: list[str] = [
+    "order_items",
+    "order_payments",
+    "reviews",
+    "orders",
+    "products",
+    "sellers",
+    "customers",
+    "category_translation",
+]
+
+# Обратный порядок задает порядок заливки: сначала справочники и покупатели,
+# потом заказы и все, кто на них ссылается.
+OLIST_LOAD_ORDER: list[str] = list(reversed(OLIST_DROP_ORDER))
 
 
 def load_csv(
@@ -90,6 +108,21 @@ def load_excel(
     return df
 
 
+def _enable_sqlite_foreign_keys(dbapi_connection: Any, connection_record: Any) -> None:
+    """Включает проверку внешних ключей на каждом соединении SQLite.
+
+    SQLite по умолчанию внешние ключи не проверяет, пока их не включат на
+    соединении, поэтому без этого хука ключи из схемы остаются декоративными.
+
+    Args:
+        dbapi_connection: Соединение DB-API, которое открыла SQLAlchemy.
+        connection_record: Запись пула соединений (не используется).
+    """
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
+
+
 def get_db_engine(connection_url: str | None = None) -> Engine:
     """Создает движок SQLAlchemy для PostgreSQL или SQLite.
 
@@ -103,7 +136,10 @@ def get_db_engine(connection_url: str | None = None) -> Engine:
     url = connection_url or DB_CONFIG.connection_url
     masked_url = url.split("@")[-1] if "@" in url else url
     logger.info("Создание подключения к БД: %s", masked_url)
-    return create_engine(url, future=True)
+    engine = create_engine(url, future=True)
+    if engine.dialect.name == "sqlite":
+        event.listen(engine, "connect", _enable_sqlite_foreign_keys)
+    return engine
 
 
 def load_sql(
@@ -224,6 +260,68 @@ def load_from_api(
     return df
 
 
+def olist_tables_ready(connection_url: str | None = None) -> bool:
+    """Проверяет, что таблицы Olist уже созданы и в них есть данные.
+
+    Решение «заливать ли CSV» принимается по состоянию таблиц, а не по наличию
+    файла базы: иначе пустая схема из ``sql/init_schema.sql`` (файл базы уже
+    есть, таблицы пустые) блокирует импорт, а на PostgreSQL проверки файла
+    вообще не работают.
+
+    Args:
+        connection_url: SQLAlchemy URL. Если ``None``, берется из ``DB_CONFIG``.
+
+    Returns:
+        ``True``, если все таблицы из ``OLIST_FILES`` существуют, таблица
+        ``orders`` не пуста и внешние ключи из схемы на месте.
+    """
+    engine = get_db_engine(connection_url)
+    inspector = inspect(engine)
+    existing = set(inspector.get_table_names())
+    if not set(OLIST_FILES).issubset(existing):
+        return False
+
+    # База, залитая старой версией, внешних ключей не имеет: такие таблицы
+    # создавала pandas по своим типам. Считаем базу неготовой, чтобы один
+    # перезалив вернул структуру из схемы.
+    if not inspector.get_foreign_keys("orders"):
+        return False
+
+    with engine.connect() as conn:
+        orders_count = conn.execute(text("SELECT COUNT(*) FROM orders")).scalar()
+    return bool(orders_count)
+
+
+def create_schema(connection_url: str | None = None) -> int:
+    """Создает таблицы из ``sql/init_schema.sql``, если их еще нет.
+
+    Схема служит единственным источником структуры таблиц: иначе таблицы
+    создает pandas по своим типам, и внешние ключи из схемы теряются после
+    первой же перезаливки.
+
+    Args:
+        connection_url: SQLAlchemy URL. Если ``None``, берется из ``DB_CONFIG``.
+
+    Returns:
+        Количество выполненных DDL-операторов.
+    """
+    engine = get_db_engine(connection_url)
+    ddl_path = PATHS.sql_dir / "init_schema.sql"
+    ddl_text = "\n".join(
+        line
+        for line in ddl_path.read_text(encoding="utf-8").splitlines()
+        if not line.strip().startswith("--")
+    )
+    statements = [stmt.strip() for stmt in ddl_text.split(";") if stmt.strip()]
+
+    with engine.begin() as conn:
+        for statement in statements:
+            conn.execute(text(statement))
+
+    logger.info("[LOADER] Схема из '%s' применена: %d таблиц", ddl_path.name, len(statements))
+    return len(statements)
+
+
 def seed_database_from_olist(
     raw_dir: str | Path | None = None,
     connection_url: str | None = None,
@@ -238,6 +336,8 @@ def seed_database_from_olist(
         tables: Список ключей из ``OLIST_FILES`` для загрузки. Если ``None``,
             загружаются все найденные таблицы.
         if_exists: Поведение при существующей таблице (``replace`` / ``append``).
+            При ``replace`` таблицы пересоздаются по ``sql/init_schema.sql``,
+            поэтому внешние ключи остаются.
 
     Returns:
         Список успешно загруженных имен таблиц в БД.
@@ -245,9 +345,22 @@ def seed_database_from_olist(
     source_dir = Path(raw_dir) if raw_dir else PATHS.data_raw
     selected = tables or list(OLIST_FILES.keys())
     engine = get_db_engine(connection_url)
+    load_order = [name for name in OLIST_LOAD_ORDER if name in set(selected)]
+
+    # Пересоздаем таблицы в безопасном порядке: pandas.to_sql(replace) удаляет
+    # каждую таблицу по отдельности и на схеме с внешними ключами падает.
+    # После удаления схема накатывается заново, чтобы ключи вернулись.
+    write_mode = if_exists
+    if if_exists == "replace":
+        drop_targets = [name for name in OLIST_DROP_ORDER if name in set(load_order)]
+        with engine.begin() as conn:
+            for table_name in drop_targets:
+                conn.execute(text(f"DROP TABLE IF EXISTS {table_name}"))
+        create_schema(connection_url)
+        write_mode = "append"
 
     loaded_tables: list[str] = []
-    for table_name in selected:
+    for table_name in load_order:
         filename = OLIST_FILES.get(table_name)
         if not filename:
             logger.warning("Неизвестный ключ таблицы '%s', пропуск", table_name)
@@ -258,7 +371,7 @@ def seed_database_from_olist(
             continue
 
         df = load_csv(file_path)
-        df.to_sql(table_name, engine, if_exists=if_exists, index=False)
+        df.to_sql(table_name, engine, if_exists=write_mode, index=False)
         logger.info("Таблица '%s' записана в БД (%d строк)", table_name, len(df))
         loaded_tables.append(table_name)
 
